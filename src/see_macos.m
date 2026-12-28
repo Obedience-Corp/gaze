@@ -10,9 +10,13 @@
 
 #define SNAP_MAX_W 640.0
 #define SNAP_JPEG_Q 0.65
+/* A camera that was off starts out black and finds its exposure while it runs. */
+#define SNAP_SETTLE_S 1.2
+#define SNAP_TIMEOUT_S 5.0
 
 @interface GazeSink : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
 @property (atomic, strong) NSData *jpeg;
+@property (nonatomic, assign) CMTime first; /* only used on the capture queue */
 @end
 
 @implementation GazeSink
@@ -22,6 +26,9 @@
     (void)output;
     (void)conn;
     if (self.jpeg.length > 800) return;
+    CMTime now = CMSampleBufferGetPresentationTimeStamp(sbuf);
+    if (!CMTIME_IS_VALID(self.first)) self.first = now;
+    if (CMTimeGetSeconds(CMTimeSubtract(now, self.first)) < SNAP_SETTLE_S) return;
     CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(sbuf);
     if (!pb) return;
     CIImage *img = [CIImage imageWithCVPixelBuffer:pb];
@@ -114,6 +121,7 @@ int gaze_snap(GazeCam *cam, uint8_t **jpeg, size_t *len) {
         @{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)};
     out.alwaysDiscardsLateVideoFrames = YES;
     GazeSink *sink = [[GazeSink alloc] init];
+    sink.first = kCMTimeInvalid;
     dispatch_queue_t q = dispatch_queue_create("gaze.see", DISPATCH_QUEUE_SERIAL);
     [out setSampleBufferDelegate:sink queue:q];
     if (![sess canAddOutput:out]) {
@@ -122,7 +130,7 @@ int gaze_snap(GazeCam *cam, uint8_t **jpeg, size_t *len) {
     }
     [sess addOutput:out];
     [sess startRunning];
-    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:3.0];
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:SNAP_TIMEOUT_S];
     NSData *data = nil;
     while ([until timeIntervalSinceNow] > 0) {
         data = sink.jpeg;
